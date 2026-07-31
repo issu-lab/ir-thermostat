@@ -1,48 +1,33 @@
-termostato_casa:
+ir_thermostat:
   module: termostato_casa
   class: Termostato
 
-  # --- Sensori temperatura (multipli, verrà fatta la media) ---
-  sensor_temperatura_1: sensor.netatmo_casa_salone_temperature
-  sensor_temperatura_2: sensor.netatmo_casa_salone_camera_temperature
+  # Temperature sensors. The application uses their average.
+  sensor_temperatura_1: sensor.living_room_temperature
+  sensor_temperatura_2: sensor.bedroom_temperature
 
-  # --- Sensori umidità (verrà preso il primo disponibile) ---
-  sensor_umidita_1: sensor.netatmo_casa_salone_humidity
-  sensor_umidita_2: sensor.netatmo_casa_salone_camera_humidity
+  # Humidity sensors. The first available value is used.
+  sensor_umidita_1: sensor.living_room_humidity
+  sensor_umidita_2: sensor.bedroom_humidity
 
-  # --- Sensore pressione (per calcolo Steadman) ---
-  sensor_pressione: sensor.netatmo_casa_salone_pressure
+  # Pressure sensor used by the perceived-temperature calculation.
+  sensor_pressione: sensor.home_pressure
 
-  # --- Sensore consumo elettrico (fondamentale per feedback) ---
-  sensor_consumo: sensor.pzem04_pzem_004t_v3_power
+  # Dedicated power sensor used for IR command feedback.
+  sensor_consumo: sensor.air_conditioner_power
 
-  # --- Switch Broadlink IR (usato in modalità stateless) ---
-  switch_toggle: switch.climatizzatore
+  # Stateless switch that sends the IR toggle command.
+  switch_toggle: switch.air_conditioner_ir_toggle
 
-  # --- Soglie consumo ottimizzate ---
-  # >1500W identifica il raggiungimento del pieno regime
-  power_threshold_on: 1500  
-  # <200W identifica che il compressore è fermo (rilevamento manuale)
-  power_threshold_off: 200  
+  # Maximum attempts after a failed power-feedback check.
+  retry_max_attempts: 3
 
-  # --- Parametri di riscontro IR (ottimizzati sul grafico) ---
-  # Ridotto a 35s: è il tempo massimo per rilevare il superamento dei 50W
-  retry_timeout: 35  
-  # Tentativi massimi in caso di mancato riscontro watt
-  retry_max_attempts: 3  
-  # Pausa precauzionale tra un eventuale invio e l'altro
-  retry_delay: 5  
-
-  # --- Servizio notifiche ---
-  notification_service: "notify.my_phone"
-
-  # --- Parametri termostato ---
+  # Thermostat settings.
   setpoint_default: 24.0
   setpoint_min: 16.0
   setpoint_max: 30.0
   isteresi: 0.5
 
-  # --- Identità MQTT e Discovery ---
-  device_name: "Termostato Casa"
-  device_id: "termostato_casa"
-  mqtt_prefix: "homeassistant"
+  # MQTT Discovery identity.
+  device_name: "IR Thermostat"
+  device_id: "ir_thermostat"
