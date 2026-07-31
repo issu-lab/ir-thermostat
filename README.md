@@ -1,462 +1,335 @@
-# 🌡️ Termostato Casa — Controllo Stateless con Feedback IR
+![IR Thermostat](assets/ir-thermostat-banner.png)
 
-![Home Assistant](https://img.shields.io/badge/Home%20Assistant-41BDF5?style=for-the-badge&logo=homeassistant&logoColor=white)
-![AppDaemon](https://img.shields.io/badge/AppDaemon-4.0+-00B4D8?style=for-the-badge&logo=python&logoColor=white)
-![MQTT](https://img.shields.io/badge/MQTT-3.1.1-660099?style=for-the-badge&logo=eclipsemosquitto&logoColor=white)
-![Python](https://img.shields.io/badge/Python-3.9+-3776AB?style=for-the-badge&logo=python&logoColor=white)
-![Broadlink](https://img.shields.io/badge/Broadlink%20IR-Stateless-FF6B6B?style=for-the-badge)
+<div align="center">
 
-> Sistema avanzato di controllo climatico multimodale con **feedback IR via consumo elettrico**, **rilevamento manuale di accensione esterna**, e **retry logic** per garantire affidabilità con climatizzatori IR stateless (Broadlink).
+[![Status](https://img.shields.io/badge/status-active%20development-F0B429?style=flat-square)](#project-status)
+[![Home Assistant](https://img.shields.io/badge/Home%20Assistant-41BDF5?style=flat-square&logo=homeassistant&logoColor=white)](https://www.home-assistant.io/)
+[![AppDaemon](https://img.shields.io/badge/AppDaemon-4.x-C346F4?style=flat-square)](https://appdaemon.readthedocs.io/)
+[![MQTT](https://img.shields.io/badge/MQTT-required-660066?style=flat-square&logo=eclipsemosquitto&logoColor=white)](https://mqtt.org/)
+[![Python](https://img.shields.io/badge/Python-3.9%2B-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
+[![License](https://img.shields.io/badge/license-MIT-C346F4?style=flat-square)](LICENSE)
 
----
+**A feedback-aware thermostat for stateless infrared climate systems.**
 
-## 🎯 Il Problema
+IR Thermostat is an AppDaemon application that controls an infrared air conditioner through Home Assistant and verifies commands using real electrical power consumption.
 
-I climatizzatori controllati via IR (Broadlink) sono **stateless**: lo switch HA non sa se il comando è arrivato davvero, il climatizzatore potrebbe già essere acceso/spento, o il segnale potrebbe essere stato perso.
-
-Inoltre, in una casa condivisa, qualcuno potrebbe accendere il climatizzatore manualmente: il termostato deve **rilevarlo automaticamente** dai watt consumati, non rimanere fuori sync.
-
-**Termostato Casa** risolve questo:
-- 📊 **Feedback reale** via sensore PZEM (consumo elettrico)
-- 🔄 **Retry logic** con controllo watt per verificare l'effettivo esito del comando
-- 👁️ **Rilevamento manuale** di accensione/spegnimento esterno
-- 🌡️ **Media sensori temperatura** per letture stabili
-- 📡 **Tracciamento sorgente** (app vs manual vs unknown)
-- ⚠️ **Stato errore IR** con notifiche e persistenza fino a comando esplicito
+</div>
 
 ---
 
-## ✨ Funzionalità
+## Project Status
 
-- 🔌 **Feedback IR via consumo** (PZEM power sensor)
-- ♻️ **Retry logic** con timeout ottimizzato (35s default)
-- 👁️ **Rilevamento automatico manuale** (>200W = acceso, <50W = compressore fermo)
-- 📏 **Media sensori temperatura** (2+ Netatmo per stabilità)
-- 🌡️ **Heat Index Steadman** + isteresi termica
-- 🎚️ **Preset setpoint** (home, away, sleep, comfort)
-- 📝 **Sensor stato aggiuntivo** con `stato_comando` + sorgente
-- 📡 **MQTT Discovery** (climate entity + sensor stato)
-- 🔄 **Tracciamento comandi** (source: app/manual/unknown)
-- ⚠️ **Persistenza errore IR** fino a comando esplicito
-- ⚙️ **100% configurabile** da YAML
+| Field | Current state |
+|---|---|
+| **Maturity** | 🟡 Active Development |
+| **Used in my homelab** | ✅ Yes |
+| **Recommended for production** | ❌ No |
+| **Setup difficulty** | 🔴 Advanced |
+| **Documentation** | 🟡 In progress |
+| **Current code version** | `1.0.0` |
+
+> [!NOTE]
+> **Advanced setup:** this project requires AppDaemon, MQTT, an existing IR transmitter integration, a dedicated power sensor and careful calibration for the controlled appliance.
+
+> [!WARNING]
+> IR control is stateless and may become desynchronized from the physical appliance. Power feedback reduces this risk but does not provide safety certification. Never use this project as a replacement for electrical protections or manufacturer safety controls.
 
 ---
 
-## 🏗️ Architettura
+## Why It Exists
 
-Sistema a **3 strati** con feedback control loop:
+Infrared climate devices usually provide no direct confirmation that a command was received. A transmitted command may be missed, the appliance may already be running, or somebody may operate it with the original remote control.
 
-```
-📱 Input                    🧠 Logica                      ⚡ Output
-├─ MQTT Comandi          ├─ State machine clima       ├─ Broadlink IR
-├─ Sensori clima         ├─ Feedback IR via watt      ├─ Notifiche
-└─ Sensore PZEM          ├─ Retry logic + timeout     └─ MQTT stato
-                         └─ Rilevamento manuale
-```
+IR Thermostat adds a feedback loop:
 
-### Flusso di Comando Stateless
+1. Home Assistant sends a climate command through MQTT.
+2. AppDaemon triggers the configured IR switch.
+3. The application waits for a measurable change in electrical consumption.
+4. Failed commands are retried.
+5. External manual operation is detected from power usage.
+6. Home Assistant receives the updated climate and diagnostic state through MQTT Discovery.
 
-```
-Comando MQTT (mode/setpoint/preset)
-    ↓
-🔒 Azzera ir_failed, imposta source="app"
-    ↓
-⚡ invia_comando_stateless() → accoda pending_command
-    ↓
-🔄 _esegui_impulso() → toggle switch Broadlink (2s)
-    ↓
-⏱️ verifica_feedback() dopo 35s → legge watt
-    ↓
-    ┌─────────────────┐
-    │ Feedback OK?    │
-    └────┬────────────┘
-    ├─YES: pending_command=None
-    └─NO: retry_count++
-        ├─ < max(3): ri-esegui_impulso()
-        └─ = max(3): ir_failed=True, notifica, reset mode="off"
-```
+The project was built for a specific real installation and is shared as a reusable technical reference.
 
-### State Machine Clima
+---
 
-```
-    ┌─────────────────────────┐
-    │  OFF                    │
-    │ (stato_comando=Spento)  │
-    └──────────┬──────────────┘
-               │ cmd: cool/heat
-               │ (pending_command="on")
-               ↓
-    ┌─────────────────────────┐
-    │  COOL / HEAT            │
-    │ (in attivazione)        │
-    └──────────┬──────────────┘
-               │ feedback: watt > p_operative (200W)
-               ↓
-    ┌──────────────────────────────┐
-    │  COOLING / HEATING           │
-    │  (stato_comando=Raffr./Risch.)│
-    └──────────┬───────────────────┘
-               │ T ≤ (setpoint - isteresi)
-               │ (pending_command="off")
-               ↓
-    ┌─────────────────────────┐
-    │  IDLE                   │
-    │ (stato_comando=In pausa)│
-    └─────────────────────────┘
+## Features
+
+- 📡 Stateless IR control through a Home Assistant switch.
+- ⚡ Command verification using electrical power feedback.
+- 🔁 Retry logic with a maximum number of attempts.
+- 👁️ Detection of manual power-on and power-off events.
+- 🌡️ Average temperature from two sensors.
+- 💧 Humidity and pressure inputs for perceived-temperature calculation.
+- 🎚️ Heating and cooling presets.
+- 📱 MQTT Discovery climate entity.
+- 🧾 Additional diagnostic state sensor.
+- 🧭 Command-source tracking: application, manual or unknown.
+- ⚠️ Persistent IR failure state until the next explicit command.
+- 📉 MQTT state deduplication.
+
+---
+
+## Architecture
+
+```text
+Home Assistant
+├── Climate controls and automations
+├── Temperature, humidity and pressure sensors
+├── Electrical power sensor
+└── Stateless IR switch
+          │
+          ▼
+      AppDaemon
+├── MQTT command handler
+├── Climate state machine
+├── IR pulse and retry control
+├── Power-feedback verification
+├── Manual-operation detection
+└── MQTT Discovery and state publishing
 ```
 
-### Rilevamento Manuale
+### Command flow
 
-```
-Cambio sensore PZEM
-    ↓
-check_status_and_manual() ogni 120s
-    ↓
-    ┌──────────────────────┐
-    │ watt > 200W          │ Rilevato accensione esterna
-    │ mode = "off"         │
-    └────────┬─────────────┘
-             │ last_source="manual"
-             │ ir_failed=False
-             ↓
-          mode="cool"|"heat"
-        (scelto da T_percepita)
+```text
+MQTT command
+    │
+    ▼
+Queue on/off request
+    │
+    ▼
+Send IR pulse
+    │
+    ▼
+Wait 35 seconds
+    │
+    ▼
+Read power sensor
+    ├── Expected power state reached → confirm
+    └── Unexpected power state       → retry, then report failure
 ```
 
 ---
 
-## 📊 Controllo Feedback IR
+## Requirements
 
-### Soglie di Potenza
+- Home Assistant.
+- AppDaemon 4.x.
+- An MQTT broker available to both Home Assistant and AppDaemon.
+- AppDaemon MQTT plugin configured with the `appdaemon` namespace.
+- A Home Assistant switch that sends the required IR toggle command.
+- A power sensor measuring the controlled appliance.
+- One or two temperature sensors.
+- Optional humidity and pressure sensors.
 
-| **Soglia** | **Valore** | **Significato** |
-|-----------|-----------|-----------------|
-| `p_feedback_ir` | 50W | Soglia IR arrivato (impulso passato) |
-| `p_operative` | 200W | Compressore acceso e in funzione |
-| `p_full_load` | 1500W | Pieno regime (configurabile) |
+The current implementation was developed around a Broadlink IR transmitter and a PZEM power sensor, but equivalent Home Assistant entities may be used after calibration.
 
-### Ciclo di Verifica
+---
 
-```
-verifica_feedback() @ retry_timeout (35s)
-    ↓
-watt = leggi sensore PZEM
-    ↓
-pending_command == "on":
-  ✓ watt >= 50W   → successo, pending_command=None
-  ✗ watt < 50W    → retry
-  
-pending_command == "off":
-  ✓ watt < 200W   → successo, pending_command=None
-  ✗ watt >= 200W  → retry
-    ↓
-retry_count < max_attempts(3):
-  retry_count++
-  _esegui_impulso() (invia di nuovo)
-    ↓
-retry_count >= max_attempts(3):
-  ir_failed=True
-  stato_comando="Errore comando"
-  notifica push al telefono
-  reset mode="off" (coerente con feedback)
+## Installation
+
+### 1. Copy the application
+
+Copy these files into the AppDaemon `apps` directory:
+
+```text
+/config/apps/
+├── termostato_casa.py
+└── termostato_casa.yaml
 ```
 
-### Timeout Ottimizzato
+The Italian filenames are retained for compatibility with the current code version.
 
-- **35 secondi**: tempo massimo per rilevare il superamento dei 50W
-- **5 secondi**: pausa tra un tentativo e l'altro (`retry_delay`)
-- **Max 3 tentativi**: evita loop infiniti
+### 2. Configure MQTT
 
-> **Nota**: 35s è stato scelto analizzando il grafico di consumo reale del climatizzatore — tempo necessario affinché il segnale IR attivi il compressore e raggiunga feedback misurabile.
-
----
-
-## 🌡️ Sensori e Medie
-
-### Temperatura
-
-```python
-temps = [float(self.get_state(s)) for s in self.sensors_temp 
-         if self.get_state(s) not in [None, "unknown", "unavailable"]]
-T = sum(temps) / len(temps) if temps else 20.0
-```
-
-**Estrategia**: media aritmetica di sensori multipli (es. Netatmo salone + camera).
-- Riduce rumore singolo sensore
-- Fallback a 20°C se tutti unavailable
-- Ricerca primo sensore umidità disponibile (fallback 50%)
-
-### Heat Index Steadman
-
-Identico alla versione base: formula 9 termini applicata se T ≥ 27°C **AND** RH ≥ 40%.
-
----
-
-## 📡 MQTT Topics & Discovery
-
-### Topics
-
-| **Tipo** | **Topic** | **Direzione** |
-|----------|-----------|---------------|
-| **Discovery (Climate)** | `homeassistant/climate/termostato_casa/config` | OUT |
-| **State (Climate)** | `appdaemon/termostato_casa/state` | OUT |
-| **Cmd Mode** | `appdaemon/termostato_casa/cmd/mode` | IN |
-| **Cmd Setpoint** | `appdaemon/termostato_casa/cmd/setpoint` | IN |
-| **Cmd Preset** | `appdaemon/termostato_casa/cmd/preset` | IN |
-| **Discovery (Sensor)** | `homeassistant/sensor/termostato_casa_stato/config` | OUT |
-| **State (Sensor)** | `appdaemon/termostato_casa/sensor_stato` | OUT |
-
-### Climate State Payload
-
-```json
-{
-  "mode": "cool|heat|off",
-  "action": "cooling|heating|idle|off",
-  "setpoint": 26.0,
-  "preset": "home|away|sleep|comfort|none",
-  "current_temperature": 25.3,
-  "source": "app|manual|unknown"
-}
-```
-
-### Sensor Stato Payload
-
-```json
-{
-  "stato": "Spento|In attivazione|Raffrescamento|Riscaldamento|In pausa|In spegnimento|Errore comando",
-  "sorgente": "app|manual|unknown"
-}
-```
-
-**Nota**: `stato_comando` è **testuale** e segue il ciclo di vita del comando (In attivazione → Raffrescamento → In pausa → In spegnimento → Spento).
-
----
-
-## 🔧 Logica di Sorgente e Errore IR
-
-### Tracciamento Sorgente
-
-```python
-self.last_source = "unknown"  # default
-
-# App: qualsiasi comando MQTT
-mqtt_handler() → self.last_source = "app"
-
-# Manual: rilevamento watt
-check_status_and_manual() → self.last_source = "manual"
-```
-
-### Gestione Errore IR
-
-```python
-self.ir_failed = False
-
-# Azzera al comando esplicito MQTT
-mqtt_handler() → self.ir_failed = False
-
-# Persiste dopo retry esauriti
-verifica_feedback() → if retry_count >= max:
-                       self.ir_failed = True
-                       self.stato_comando = "Errore comando"
-                       self.mode = "off"
-                       notifica()
-
-# Blocca check_status_and_manual finché non resettato
-check_status_and_manual() → if self.ir_failed: return
-```
-
-**Comportamento**: dopo un fallimento IR, il sistema rimane inerte e attende un comando esplicito, evitando retry continui.
-
----
-
-## 🔀 State Management Avanzato
-
-### Stato Interno
-
-```python
-self.pending_command       # "on"|"off"|None (durante trasmissione)
-self.retry_count           # counter per retry logic
-self.ir_failed             # True se retry esauriti
-self.last_source           # "app"|"manual"|"unknown"
-self.stato_comando         # testuale (Spento, In attivazione, Raffrescamento, ecc.)
-self._last_snapshot        # per evitare publish MQTT ridondanti
-```
-
-### Transizioni Critiche
-
-- **Comando esplicito MQTT**: azzera `ir_failed`, imposta `source="app"`, accoda comando
-- **Retry esaurito**: imposta `ir_failed=True`, reset `mode="off"`, notifica
-- **Rilevamento manuale** (watt > 200): disattivato se `ir_failed=True` (evita interferenza)
-- **Cambio sensore**: rivaluta termostato solo se `pending_command=None`
-
----
-
-## 🚨 Edge Cases
-
-| **Scenario** | **Comportamento** |
-|-------------|-------------------|
-| PZEM sensore unavailable | Fallback a 0W, assume climatizzatore spento |
-| Tutti sensori temp unavailable | Fallback a 20°C (non fa nulla) |
-| Comando IR fallisce 3 volte | `ir_failed=True`, notifica, rimane inerte |
-| Accensione manuale rilevata | Cambia mode auto (cool se T>22.5, heat se T<21.5) |
-| Spegnimento manuale durante pending | Prossimo feedback troverà watt basso, reset stato |
-| Comando app durante ir_failed | Azzera `ir_failed`, permette nuovo tentativo |
-| Sensore cambia durante pending | Ignora valutazione termostat, attende feedback IR |
-| Isteresi = 0 | Oscillazione potenziale (sconsigliato) |
-
----
-
-## 📊 Namespace MQTT
-
-```python
-self.ns = "appdaemon"
-```
-
-- **Discovery** (`homeassistant/`): registra entità in HA
-- **Comandi/Stato** (`appdaemon/`): namespace AppDaemon
-- **Listener**: su tutti i topic `appdaemon/termostato_casa/*`
-
----
-
-## 📝 Note Implementative
-
-✅ **Feedback reale via consumo** — no blind switch commands  
-✅ **Retry logic con timeout ottimizzato** — 35s empiricamente scelto  
-✅ **Media sensori temperatura** — robustezza multi-sensore  
-✅ **Rilevamento manuale** — sync automatica accensione esterna  
-✅ **Tracciamento sorgente** — debug e audit trail  
-✅ **Persistenza errore IR** — evita retry loop infinito  
-✅ **Deduplicazione MQTT** (`_last_snapshot`) — reduce noise  
-✅ **Sensor stato aggiuntivo** — diagnostic visibile in HA  
-✅ **Fallback sensori** (50% RH, 20°C, 1013.25 hPa, 0W) — robustness  
-
----
-
-## 🛠️ Tecnologie Utilizzate
-
-| Tecnologia | Ruolo |
-|------------|-------|
-| [AppDaemon](https://appdaemon.readthedocs.io/) | Runtime Python per automazioni HA |
-| [Broadlink IR](https://www.broadlink.com.cn/) | Switch stateless per climatizzatore IR |
-| [PZEM-004T v3](https://github.com/ntfshard/Sonoff-Tasmota/wiki/PZEM-004T-v3) | Sensore consumo elettrico (feedback IR) |
-| [Netatmo](https://www.netatmo.com/) | Sensori temperatura/umidità/pressione |
-| [MQTT](https://mqtt.org/) | Comunicazione stato e comandi |
-| [MQTT Discovery](https://www.home-assistant.io/integrations/mqtt/#mqtt-discovery) | Creazione automatica entità in HA |
-| [PyYAML](https://pyyaml.org/) | Parsing configurazione |
-| [Python 3.9+](https://www.python.org/) | Linguaggio di implementazione |
-
----
-
-## 🔗 Integration Points
-
-### Home Assistant Climate Entity
-Auto-registrata via MQTT discovery → `climate.termostato_casa`
-
-### Sensor Stato Diagnostico
-Auto-registrato → `sensor.termostato_casa_stato` (testuale con attributo sorgente)
-
-### Comandi HA
-- **Card clima nativa** → pubblica su `cmd/mode`, `cmd/setpoint`
-- **Automazioni** → pubblicano su `cmd/preset`
-- **Notifiche**: integrazione `notify.my_phone` (configurabile)
-
-### Sensori Input
-- `sensor.netatmo_casa_salone_temperature` (T1)
-- `sensor.netatmo_casa_salone_camera_temperature` (T2, media)
-- `sensor.netatmo_casa_salone_humidity` (RH)
-- `sensor.netatmo_casa_salone_pressure` (P)
-- `sensor.pzem04_pzem_004t_v3_power` (Watt — **feedback IR**)
-
-### Switch Output
-- `switch.climatizzatore` (Broadlink, impulso IR)
-
----
-
-## 🎛️ Configurazione (termostato_casa.yaml)
+The AppDaemon MQTT plugin must use the `appdaemon` namespace and subscribe to the application topics:
 
 ```yaml
-termostato_casa:
+appdaemon:
+  plugins:
+    HASS:
+      type: hass
+      token: !env_var SUPERVISOR_TOKEN
+    MQTT:
+      type: mqtt
+      namespace: appdaemon
+      client_host: 192.0.2.10
+      client_port: 1883
+      client_user: "mqtt-user"
+      client_password: "change-me"
+      subscribe_topics:
+        - "appdaemon/ir_thermostat/#"
+```
+
+> [!IMPORTANT]
+> Never commit real MQTT credentials, Home Assistant tokens or private entity details.
+
+### 3. Configure the application
+
+Adapt `termostato_casa.yaml` to your entities:
+
+```yaml
+ir_thermostat:
   module: termostato_casa
   class: Termostato
-  
-  # Sensori temperatura (media)
-  sensor_temperatura_1: sensor.netatmo_casa_salone_temperature
-  sensor_temperatura_2: sensor.netatmo_casa_salone_camera_temperature
-  
-  # Sensori umidità (first available)
-  sensor_umidita_1: sensor.netatmo_casa_salone_humidity
-  sensor_umidita_2: sensor.netatmo_casa_salone_camera_humidity
-  
-  # Sensore pressione
-  sensor_pressione: sensor.netatmo_casa_salone_pressure
-  
-  # Sensore consumo PZEM (FONDAMENTALE per feedback IR)
-  sensor_consumo: sensor.pzem04_pzem_004t_v3_power
-  
-  # Switch Broadlink stateless
-  switch_toggle: switch.climatizzatore
-  
-  # Soglie consumo
-  power_threshold_on: 1500    # >1500W = pieno regime
-  power_threshold_off: 200    # <200W = compressore fermo
-  
-  # Parametri retry IR
-  retry_timeout: 35           # secondi per feedback
-  retry_max_attempts: 3       # max tentativi
-  retry_delay: 5              # pausa tra tentativi
-  
-  # Notifiche
-  notification_service: "notify.my_phone"
-  
-  # Termostato
+
+  sensor_temperatura_1: sensor.living_room_temperature
+  sensor_temperatura_2: sensor.bedroom_temperature
+
+  sensor_umidita_1: sensor.living_room_humidity
+  sensor_umidita_2: sensor.bedroom_humidity
+  sensor_pressione: sensor.home_pressure
+
+  sensor_consumo: sensor.air_conditioner_power
+  switch_toggle: switch.air_conditioner_ir_toggle
+
+  retry_max_attempts: 3
+
   setpoint_default: 24.0
   setpoint_min: 16.0
   setpoint_max: 30.0
   isteresi: 0.5
-  
-  # Device
-  device_name: "Termostato Casa"
-  device_id: "termostato_casa"
-  mqtt_prefix: "homeassistant"
+
+  device_name: "IR Thermostat"
+  device_id: "ir_thermostat"
 ```
+
+### 4. Calibrate before use
+
+The current code uses these fixed power thresholds:
+
+| Threshold | Current value | Meaning |
+|---|---:|---|
+| IR feedback | `50 W` | Minimum reading used to confirm an on command. |
+| Operating state | `200 W` | Reading used to consider the compressor active. |
+
+Verify that these values match the real consumption profile of your appliance before enabling automatic control.
+
+### 5. Restart and test
+
+Restart AppDaemon and check its logs. Test with the appliance under supervision:
+
+1. Send one on command.
+2. Confirm that the power sensor crosses the feedback threshold.
+3. Send one off command.
+4. Confirm that consumption falls below the operating threshold.
+5. Verify MQTT state and manual-operation detection.
+6. Only then enable thermostat automation.
 
 ---
 
-## 📋 Flow Diagramma: Comando → Feedback → Stato
+## MQTT Interface
 
-```
-[Comando MQTT] (mode/setpoint/preset)
-    ↓
-[mqtt_handler]
-  ir_failed = False
-  last_source = "app"
-    ↓
-[invia_comando_stateless("on"|"off")]
-  pending_command = target
-  stato_comando = "In attivazione"|"In spegnimento"
-    ↓
-[_esegui_impulso]
-  call_service switch/turn_on (Broadlink)
-    ↓
-[_reset_switch_logic @ 2s]
-  call_service switch/turn_off
-    ↓
-[verifica_feedback @ 35s]
-  watt = read PZEM
-    ├─ SUCCESS: pending_command = None
-    └─ FAIL:
-        retry_count++
-        ├─ < 3: _esegui_impulso() (retry)
-        └─ >= 3:
-            ir_failed = True
-            stato_comando = "Errore comando"
-            mode = "off"
-            notifica()
-            ↓
-[pubblica_stato]
-  MQTT climate state +
-  MQTT sensor stato
-    ↓
-[HA aggiorna card]
+The `device_id` determines the base application topic:
+
+```text
+appdaemon/<device_id>
 ```
 
+| Purpose | Topic |
+|---|---|
+| Climate Discovery | `homeassistant/climate/<device_id>/config` |
+| Climate state | `appdaemon/<device_id>/state` |
+| Mode command | `appdaemon/<device_id>/cmd/mode` |
+| Setpoint command | `appdaemon/<device_id>/cmd/setpoint` |
+| Preset command | `appdaemon/<device_id>/cmd/preset` |
+| Diagnostic sensor Discovery | `homeassistant/sensor/<device_id>_stato/config` |
+| Diagnostic sensor state | `appdaemon/<device_id>/sensor_stato` |
+
+Climate state example:
+
+```json
+{
+  "mode": "cool",
+  "action": "cooling",
+  "setpoint": 24.0,
+  "preset": "home",
+  "current_temperature": 25.3,
+  "source": "app"
+}
+```
+
+Internal diagnostic state values remain in Italian for compatibility with the current implementation.
+
+---
+
+## Presets
+
+The code currently provides four presets:
+
+| Preset | Cooling | Heating |
+|---|---:|---:|
+| `home` | 26.0 °C | 22.0 °C |
+| `away` | 28.0 °C | 17.0 °C |
+| `sleep` | 26.5 °C | 18.0 °C |
+| `comfort` | 24.0 °C | 21.0 °C |
+
+Preset values are currently defined in the Python file rather than YAML.
+
+---
+
+## Known Limitations
+
+- There is no automated test suite or compatibility matrix.
+- The application state is held in memory and resets when AppDaemon restarts.
+- The `50 W` feedback threshold, `200 W` operating threshold and `35 s` feedback timeout are currently fixed in code.
+- `notification_service`, `retry_timeout`, `retry_delay`, `power_threshold_off` and `mqtt_prefix` from the original YAML are not fully used by the current implementation.
+- Failure notifications currently call `notify/my_phone` directly.
+- Several broad exception handlers suppress diagnostic details.
+- Invalid or unavailable power readings may be treated as zero in some paths.
+- The application cannot determine the exact IR mode selected with an external remote; it infers heating or cooling from perceived temperature.
+- Filenames, class names and diagnostic state values still use the original Italian naming.
+
+These limitations are why the project is not currently recommended for production use.
+
+---
+
+## Troubleshooting
+
+<details>
+<summary><strong>No MQTT climate entity appears</strong></summary>
+
+Confirm the MQTT plugin namespace, broker credentials, subscribed topics and Home Assistant MQTT integration. Check the AppDaemon log for initialization errors.
+
+</details>
+
+<details>
+<summary><strong>The IR command is retried even though the appliance started</strong></summary>
+
+Inspect the power graph. The appliance must exceed `50 W` before the fixed 35-second verification runs.
+
+</details>
+
+<details>
+<summary><strong>The thermostat detects a false manual start</strong></summary>
+
+The current manual-operation threshold is `200 W`. Ensure the selected sensor measures only the controlled appliance.
+
+</details>
+
+<details>
+<summary><strong>Notifications are not delivered</strong></summary>
+
+The current implementation calls `notify/my_phone` directly. Change that service in the Python file until notification configuration is made fully dynamic.
+
+</details>
+
+---
+
+## License
+
+Released under the [MIT License](LICENSE).
+
+---
+
+<div align="center">
+
+This project is part of the **iSSU Open Homelab ecosystem**.
+
+<a href="https://github.com/issu-lab/Open-Homelab">
+  <img src="assets/issu-open-homelab-badge.png"
+       alt="Explore iSSU Open Homelab"
+       width="480">
+</a>
+
+</div>
