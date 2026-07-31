@@ -268,6 +268,27 @@ Preset values are currently defined in the Python file rather than YAML.
 
 ---
 
+## Planned Evolution
+
+The next functional update will merge the two versions currently used in separate installations into one configuration-driven application.
+
+Planned changes:
+
+- Support both installations with a dedicated power sensor and installations without one.
+- Add an automatic mode that selects power-feedback or stateless behaviour from the available YAML configuration.
+- Keep power-based verification, retries and manual-operation detection when a consumption sensor is available.
+- Provide an explicit unverified stateless mode when no power sensor exists.
+- Read thresholds, timeouts, retry behaviour, notification service, MQTT settings and presets from YAML instead of fixed values in Python.
+- Validate entities and configuration at startup with clear diagnostic messages.
+- Handle unavailable sensors explicitly instead of silently treating them as zero.
+- Preserve compatibility with current MQTT entities or provide a documented migration path.
+- Add tests for both operating modes before changing the maturity status.
+
+> [!IMPORTANT]
+> Stateless mode cannot confirm whether an IR command reached the appliance and cannot detect operation from the original remote control. The diagnostic state must clearly expose this reduced level of confidence.
+
+---
+
 ## Known Limitations
 
 - There is no automated test suite or compatibility matrix.
